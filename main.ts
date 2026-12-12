@@ -1,64 +1,59 @@
-// Carrier program for the boost-x-daily-20261211-2000 entry on make.fun.
+// boost-x-daily-20261211-2000 carrier.
 //
-// The bounty scores four quote posts on X; POSTS.json names them.
-// This program validates that list and writes it, unchanged, into the
-// output folder, so every run leaves byte-identical output.
+// The entry is four X quote posts; POSTS.json is the list the bounty
+// reads. Running this file checks the list against the bounty's shape
+// (one account, one to four posts, posting order) and copies it into
+// the output directory in one canonical byte form.
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const botDir: string = process.env.MAKEFUN_BOT_DIR ?? ".";
-const outDir: string =
+type PostsFile = { posts: string[] };
+
+function loadPosts(dir: string): { text: string; posts: string[] } {
+  const text = readFileSync(join(dir, "POSTS.json"), "utf8");
+  const data: unknown = JSON.parse(text);
+  if (typeof data !== "object" || data === null || !("posts" in data)) {
+    throw new Error("POSTS.json: expected an object with a posts array");
+  }
+  const list = (data as PostsFile).posts;
+  if (!Array.isArray(list) || list.length === 0 || list.length > 4) {
+    throw new Error("POSTS.json: name between one and four posts");
+  }
+  return { text, posts: list };
+}
+
+function checkPosts(posts: string[]): void {
+  const address = /^https:\/\/x\.com\/([A-Za-z0-9_]+)\/status\/(\d+)$/;
+  const owners = new Set<string>();
+  let previousId = 0n;
+  for (const url of posts) {
+    const parts = address.exec(url);
+    if (parts === null) throw new Error(`POSTS.json: not an X post URL: ${url}`);
+    owners.add(parts[1].toLowerCase());
+    const id = BigInt(parts[2]);
+    if (id <= previousId) {
+      throw new Error("POSTS.json: keep the posts in the order they were posted");
+    }
+    previousId = id;
+  }
+  if (owners.size !== 1) {
+    throw new Error("POSTS.json: all posts must come from one X account");
+  }
+}
+
+const sourceDir = process.env.MAKEFUN_BOT_DIR ?? ".";
+const targetDir =
   process.env.MAKEFUN_OUTPUT_DIR ?? (existsSync("/output") ? "/output" : "out");
 
-const rawText: string = readFileSync(join(botDir, "POSTS.json"), "utf8");
-const parsed: unknown = JSON.parse(rawText);
-
-if (typeof parsed !== "object" || parsed === null || !("posts" in parsed)) {
-  throw new Error("POSTS.json must be an object carrying a posts field");
+const { text, posts } = loadPosts(sourceDir);
+checkPosts(posts);
+if (new Set(posts).size !== posts.length) {
+  throw new Error("POSTS.json: the same post is named more than once");
 }
 
-const posts: unknown = (parsed as { posts: unknown }).posts;
-if (!Array.isArray(posts) || posts.length < 1 || posts.length > 4) {
-  throw new Error("POSTS.json must name between 1 and 4 posts");
-}
-
-const handles: Set<string> = new Set();
-const seenPosts: Set<string> = new Set();
-const postIds: bigint[] = [];
-
-for (const entry of posts) {
-  if (typeof entry !== "string") {
-    throw new Error(`posts entry is not a string: ${String(entry)}`);
-  }
-  const match = /^https:\/\/x\.com\/([A-Za-z0-9_]+)\/status\/(\d+)$/.exec(entry);
-  if (match === null) {
-    throw new Error(`not an X post address: ${entry}`);
-  }
-  handles.add(match[1].toLowerCase());
-  postIds.push(BigInt(match[2]));
-  if (seenPosts.has(entry)) {
-    throw new Error(`post named twice: ${entry}`);
-  }
-  seenPosts.add(entry);
-}
-
-if (handles.size !== 1) {
-  throw new Error("every post must belong to the same X account");
-}
-
-// Ids grow with time, so ascending ids mean the list is in posting order.
-for (let i = 1; i < postIds.length; i++) {
-  if (postIds[i] <= postIds[i - 1]) {
-    throw new Error("posts must be listed in posting order, ids ascending");
-  }
-}
-
-mkdirSync(outDir, { recursive: true });
-const destination: string = join(outDir, "POSTS.json");
-// One canonical byte form: exactly one trailing newline, whoever edited
-// POSTS.json last, so the grader's two runs compare equal.
-const canonical: string = rawText.replace(/\s+$/, "") + "\n";
-writeFileSync(destination, canonical, "utf8");
-chmodSync(destination, 0o644);
-console.log(`wrote ${posts.length} post(s) to ${destination}`);
+mkdirSync(targetDir, { recursive: true });
+const outFile = join(targetDir, "POSTS.json");
+writeFileSync(outFile, text.replace(/\s+$/, "") + "\n", "utf8");
+chmodSync(outFile, 0o644);
+console.log(`POSTS.json validated: ${posts.length} post(s) -> ${outFile}`);
